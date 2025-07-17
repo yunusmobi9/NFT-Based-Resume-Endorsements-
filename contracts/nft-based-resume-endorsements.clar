@@ -1,0 +1,237 @@
+(define-non-fungible-token endorsement-nft uint)
+
+(define-constant CONTRACT_OWNER tx-sender)
+(define-constant ERR_OWNER_ONLY (err u100))
+(define-constant ERR_NOT_FOUND (err u101))
+(define-constant ERR_UNAUTHORIZED (err u102))
+(define-constant ERR_ALREADY_EXISTS (err u103))
+(define-constant ERR_INVALID_ENDORSER (err u104))
+(define-constant ERR_SELF_ENDORSEMENT (err u105))
+
+(define-data-var endorsement-id-nonce uint u1)
+(define-data-var profile-id-nonce uint u1)
+
+(define-map profiles
+  { profile-id: uint }
+  {
+    owner: principal,
+    name: (string-ascii 50),
+    title: (string-ascii 100),
+    bio: (string-ascii 500),
+    created-at: uint,
+    active: bool
+  }
+)
+
+(define-map profile-by-owner
+  { owner: principal }
+  { profile-id: uint }
+)
+
+(define-map skills
+  { profile-id: uint, skill: (string-ascii 30) }
+  {
+    endorsement-count: uint,
+    added-at: uint
+  }
+)
+
+(define-map endorsements
+  { endorsement-id: uint }
+  {
+    profile-id: uint,
+    skill: (string-ascii 30),
+    endorser: principal,
+    message: (string-ascii 200),
+    created-at: uint,
+    nft-id: uint
+  }
+)
+
+(define-map endorsement-exists
+  { profile-id: uint, skill: (string-ascii 30), endorser: principal }
+  { endorsement-id: uint }
+)
+
+(define-map user-endorsements
+  { endorser: principal }
+  { endorsement-ids: (list 100 uint) }
+)
+
+(define-map profile-endorsements
+  { profile-id: uint }
+  { endorsement-ids: (list 200 uint) }
+)
+
+(define-read-only (get-last-token-id)
+  (ok (- (var-get endorsement-id-nonce) u1))
+)
+
+(define-read-only (get-token-uri (token-id uint))
+  (ok none)
+)
+
+(define-read-only (get-owner (token-id uint))
+  (ok (nft-get-owner? endorsement-nft token-id))
+)
+
+(define-public (transfer (token-id uint) (sender principal) (recipient principal))
+  (begin
+    (asserts! (is-eq tx-sender sender) ERR_UNAUTHORIZED)
+    (nft-transfer? endorsement-nft token-id sender recipient)
+  )
+)
+
+(define-public (create-profile (name (string-ascii 50)) (title (string-ascii 100)) (bio (string-ascii 500)))
+  (let
+    (
+      (profile-id (var-get profile-id-nonce))
+      (existing-profile (map-get? profile-by-owner { owner: tx-sender }))
+    )
+    (asserts! (is-none existing-profile) ERR_ALREADY_EXISTS)
+    (map-set profiles
+      { profile-id: profile-id }
+      {
+        owner: tx-sender,
+        name: name,
+        title: title,
+        bio: bio,
+        created-at: stacks-block-height,
+        active: true
+      }
+    )
+    (map-set profile-by-owner { owner: tx-sender } { profile-id: profile-id })
+    (var-set profile-id-nonce (+ profile-id u1))
+    (ok profile-id)
+  )
+)
+
+(define-public (update-profile (name (string-ascii 50)) (title (string-ascii 100)) (bio (string-ascii 500)))
+  (let
+    (
+      (profile-lookup (map-get? profile-by-owner { owner: tx-sender }))
+      (profile-id (get profile-id (unwrap! profile-lookup ERR_NOT_FOUND)))
+      (profile-data (unwrap! (map-get? profiles { profile-id: profile-id }) ERR_NOT_FOUND))
+    )
+    (asserts! (is-eq (get owner profile-data) tx-sender) ERR_UNAUTHORIZED)
+    (map-set profiles
+      { profile-id: profile-id }
+      (merge profile-data {
+        name: name,
+        title: title,
+        bio: bio
+      })
+    )
+    (ok profile-id)
+  )
+)
+
+(define-public (add-skill (skill (string-ascii 30)))
+  (let
+    (
+      (profile-lookup (map-get? profile-by-owner { owner: tx-sender }))
+      (profile-id (get profile-id (unwrap! profile-lookup ERR_NOT_FOUND)))
+      (skill-key { profile-id: profile-id, skill: skill })
+    )
+    (asserts! (is-none (map-get? skills skill-key)) ERR_ALREADY_EXISTS)
+    (map-set skills skill-key {
+      endorsement-count: u0,
+      added-at: stacks-block-height
+    })
+    (ok true)
+  )
+)
+
+(define-public (endorse-skill (profile-id uint) (skill (string-ascii 30)) (message (string-ascii 200)))
+  (let
+    (
+      (endorsement-id (var-get endorsement-id-nonce))
+      (profile-data (unwrap! (map-get? profiles { profile-id: profile-id }) ERR_NOT_FOUND))
+      (skill-key { profile-id: profile-id, skill: skill })
+      (skill-data (unwrap! (map-get? skills skill-key) ERR_NOT_FOUND))
+      (endorsement-key { profile-id: profile-id, skill: skill, endorser: tx-sender })
+    )
+    (asserts! (not (is-eq tx-sender (get owner profile-data))) ERR_SELF_ENDORSEMENT)
+    (asserts! (is-none (map-get? endorsement-exists endorsement-key)) ERR_ALREADY_EXISTS)
+    
+    (try! (nft-mint? endorsement-nft endorsement-id tx-sender))
+    
+    (map-set endorsements
+      { endorsement-id: endorsement-id }
+      {
+        profile-id: profile-id,
+        skill: skill,
+        endorser: tx-sender,
+        message: message,
+        created-at: stacks-block-height,
+        nft-id: endorsement-id
+      }
+    )
+    
+    (map-set endorsement-exists endorsement-key { endorsement-id: endorsement-id })
+    
+    (map-set skills skill-key
+      (merge skill-data { endorsement-count: (+ (get endorsement-count skill-data) u1) })
+    )
+    
+    (let
+      (
+        (current-user-endorsements (default-to (list) (get endorsement-ids (map-get? user-endorsements { endorser: tx-sender }))))
+        (current-profile-endorsements (default-to (list) (get endorsement-ids (map-get? profile-endorsements { profile-id: profile-id }))))
+      )
+      (map-set user-endorsements
+        { endorser: tx-sender }
+        { endorsement-ids: (unwrap! (as-max-len? (append current-user-endorsements endorsement-id) u100) ERR_NOT_FOUND) }
+      )
+      (map-set profile-endorsements
+        { profile-id: profile-id }
+        { endorsement-ids: (unwrap! (as-max-len? (append current-profile-endorsements endorsement-id) u200) ERR_NOT_FOUND) }
+      )
+    )
+    
+    (var-set endorsement-id-nonce (+ endorsement-id u1))
+    (ok endorsement-id)
+  )
+)
+
+(define-read-only (get-profile (profile-id uint))
+  (map-get? profiles { profile-id: profile-id })
+)
+
+(define-read-only (get-profile-by-owner (owner principal))
+  (match (map-get? profile-by-owner { owner: owner })
+    profile-lookup (map-get? profiles { profile-id: (get profile-id profile-lookup) })
+    none
+  )
+)
+
+(define-read-only (get-skill (profile-id uint) (skill (string-ascii 30)))
+  (map-get? skills { profile-id: profile-id, skill: skill })
+)
+
+(define-read-only (get-endorsement (endorsement-id uint))
+  (map-get? endorsements { endorsement-id: endorsement-id })
+)
+
+(define-read-only (get-endorsement-by-endorser (profile-id uint) (skill (string-ascii 30)) (endorser principal))
+  (match (map-get? endorsement-exists { profile-id: profile-id, skill: skill, endorser: endorser })
+    endorsement-lookup (map-get? endorsements { endorsement-id: (get endorsement-id endorsement-lookup) })
+    none
+  )
+)
+
+(define-read-only (get-user-endorsements (endorser principal))
+  (map-get? user-endorsements { endorser: endorser })
+)
+
+(define-read-only (get-profile-endorsements (profile-id uint))
+  (map-get? profile-endorsements { profile-id: profile-id })
+)
+
+(define-read-only (get-next-profile-id)
+  (var-get profile-id-nonce)
+)
+
+(define-read-only (get-next-endorsement-id)
+  (var-get endorsement-id-nonce)
+)
