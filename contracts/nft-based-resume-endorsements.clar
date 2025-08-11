@@ -7,9 +7,12 @@
 (define-constant ERR_ALREADY_EXISTS (err u103))
 (define-constant ERR_INVALID_ENDORSER (err u104))
 (define-constant ERR_SELF_ENDORSEMENT (err u105))
+(define-constant ERR_NOT_VERIFIER (err u106))
+(define-constant ERR_BADGE_EXISTS (err u107))
 
 (define-data-var endorsement-id-nonce uint u1)
 (define-data-var profile-id-nonce uint u1)
+(define-data-var badge-id-nonce uint u1)
 
 (define-map profiles
   { profile-id: uint }
@@ -61,6 +64,36 @@
 (define-map profile-endorsements
   { profile-id: uint }
   { endorsement-ids: (list 200 uint) }
+)
+
+(define-map trusted-verifiers
+  { verifier: principal }
+  {
+    name: (string-ascii 50),
+    verified-at: uint,
+    active: bool
+  }
+)
+
+(define-map verification-badges
+  { badge-id: uint }
+  {
+    profile-id: uint,
+    verifier: principal,
+    badge-type: (string-ascii 30),
+    metadata: (string-ascii 200),
+    issued-at: uint
+  }
+)
+
+(define-map profile-badges
+  { profile-id: uint }
+  { badge-ids: (list 50 uint) }
+)
+
+(define-map verifier-badges
+  { verifier: principal }
+  { badge-ids: (list 100 uint) }
 )
 
 (define-read-only (get-last-token-id)
@@ -234,4 +267,100 @@
 
 (define-read-only (get-next-endorsement-id)
   (var-get endorsement-id-nonce)
+)
+
+(define-public (authorize-verifier (verifier principal) (name (string-ascii 50)))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_OWNER_ONLY)
+    (map-set trusted-verifiers
+      { verifier: verifier }
+      {
+        name: name,
+        verified-at: stacks-block-height,
+        active: true
+      }
+    )
+    (ok true)
+  )
+)
+
+(define-public (revoke-verifier (verifier principal))
+  (let
+    (
+      (verifier-data (unwrap! (map-get? trusted-verifiers { verifier: verifier }) ERR_NOT_FOUND))
+    )
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_OWNER_ONLY)
+    (map-set trusted-verifiers
+      { verifier: verifier }
+      (merge verifier-data { active: false })
+    )
+    (ok true)
+  )
+)
+
+(define-public (issue-verification-badge (profile-id uint) (badge-type (string-ascii 30)) (metadata (string-ascii 200)))
+  (let
+    (
+      (badge-id (var-get badge-id-nonce))
+      (verifier-data (unwrap! (map-get? trusted-verifiers { verifier: tx-sender }) ERR_NOT_VERIFIER))
+      (profile-data (unwrap! (map-get? profiles { profile-id: profile-id }) ERR_NOT_FOUND))
+    )
+    (asserts! (get active verifier-data) ERR_NOT_VERIFIER)
+    
+    (map-set verification-badges
+      { badge-id: badge-id }
+      {
+        profile-id: profile-id,
+        verifier: tx-sender,
+        badge-type: badge-type,
+        metadata: metadata,
+        issued-at: stacks-block-height
+      }
+    )
+    
+    (let
+      (
+        (current-profile-badges (default-to (list) (get badge-ids (map-get? profile-badges { profile-id: profile-id }))))
+        (current-verifier-badges (default-to (list) (get badge-ids (map-get? verifier-badges { verifier: tx-sender }))))
+      )
+      (map-set profile-badges
+        { profile-id: profile-id }
+        { badge-ids: (unwrap! (as-max-len? (append current-profile-badges badge-id) u50) ERR_NOT_FOUND) }
+      )
+      (map-set verifier-badges
+        { verifier: tx-sender }
+        { badge-ids: (unwrap! (as-max-len? (append current-verifier-badges badge-id) u100) ERR_NOT_FOUND) }
+      )
+    )
+    
+    (var-set badge-id-nonce (+ badge-id u1))
+    (ok badge-id)
+  )
+)
+
+(define-read-only (get-trusted-verifier (verifier principal))
+  (map-get? trusted-verifiers { verifier: verifier })
+)
+
+(define-read-only (get-verification-badge (badge-id uint))
+  (map-get? verification-badges { badge-id: badge-id })
+)
+
+(define-read-only (get-profile-badges (profile-id uint))
+  (map-get? profile-badges { profile-id: profile-id })
+)
+
+(define-read-only (get-verifier-badges (verifier principal))
+  (map-get? verifier-badges { verifier: verifier })
+)
+
+(define-read-only (is-profile-verified (profile-id uint))
+  (match (map-get? profile-badges { profile-id: profile-id })
+    badge-data (> (len (get badge-ids badge-data)) u0)
+    false
+  )
+)
+
+(define-read-only (get-next-badge-id)
+  (var-get badge-id-nonce)
 )
