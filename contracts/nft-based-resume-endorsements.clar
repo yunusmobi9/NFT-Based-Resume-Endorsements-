@@ -10,6 +10,12 @@
 (define-constant ERR_NOT_VERIFIER (err u106))
 (define-constant ERR_BADGE_EXISTS (err u107))
 
+(define-constant BASE_SCORE u100)
+(define-constant ENDORSEMENT_POINTS u10)
+(define-constant VERIFICATION_BONUS u50)
+(define-constant SKILL_POINTS u5)
+(define-constant ACTIVITY_DECAY_BLOCKS u4320)
+
 (define-data-var endorsement-id-nonce uint u1)
 (define-data-var profile-id-nonce uint u1)
 (define-data-var badge-id-nonce uint u1)
@@ -96,6 +102,16 @@
   { badge-ids: (list 100 uint) }
 )
 
+(define-map reputation-scores
+  { profile-id: uint }
+  {
+    score: uint,
+    last-updated: uint,
+    endorsement-count: uint,
+    skill-count: uint
+  }
+)
+
 (define-read-only (get-last-token-id)
   (ok (- (var-get endorsement-id-nonce) u1))
 )
@@ -134,6 +150,7 @@
       }
     )
     (map-set profile-by-owner { owner: tx-sender } { profile-id: profile-id })
+    (try! (update-reputation-score profile-id))
     (var-set profile-id-nonce (+ profile-id u1))
     (ok profile-id)
   )
@@ -171,6 +188,7 @@
       endorsement-count: u0,
       added-at: stacks-block-height
     })
+    (try! (update-reputation-score profile-id))
     (ok true)
   )
 )
@@ -222,6 +240,7 @@
       )
     )
     
+    (try! (update-reputation-score profile-id))
     (var-set endorsement-id-nonce (+ endorsement-id u1))
     (ok endorsement-id)
   )
@@ -363,4 +382,91 @@
 
 (define-read-only (get-next-badge-id)
   (var-get badge-id-nonce)
+)
+
+(define-private (calculate-activity-bonus (profile-id uint))
+  (let
+    (
+      (profile-data (unwrap! (map-get? profiles { profile-id: profile-id }) u0))
+      (blocks-since-creation (- stacks-block-height (get created-at profile-data)))
+    )
+    (if (< blocks-since-creation ACTIVITY_DECAY_BLOCKS)
+      u20
+      u0
+    )
+  )
+)
+
+(define-private (count-profile-skills (profile-id uint))
+  (let
+    (
+      (endorsement-data (map-get? profile-endorsements { profile-id: profile-id }))
+    )
+    (match endorsement-data
+      data (len (get endorsement-ids data))
+      u0
+    )
+  )
+)
+
+(define-public (update-reputation-score (profile-id uint))
+  (let
+    (
+      (profile-data (unwrap! (map-get? profiles { profile-id: profile-id }) ERR_NOT_FOUND))
+      (current-score (default-to { score: BASE_SCORE, last-updated: u0, endorsement-count: u0, skill-count: u0 } 
+                       (map-get? reputation-scores { profile-id: profile-id })))
+      (endorsement-data (map-get? profile-endorsements { profile-id: profile-id }))
+      (badge-data (map-get? profile-badges { profile-id: profile-id }))
+      (endorsement-count (match endorsement-data 
+                           data (len (get endorsement-ids data)) 
+                           u0))
+      (badge-count (match badge-data 
+                     data (len (get badge-ids data)) 
+                     u0))
+      (activity-bonus (calculate-activity-bonus profile-id))
+      (calculated-score (+ BASE_SCORE
+                          (* endorsement-count ENDORSEMENT_POINTS)
+                          (* badge-count VERIFICATION_BONUS)
+                          activity-bonus))
+    )
+    (map-set reputation-scores
+      { profile-id: profile-id }
+      {
+        score: calculated-score,
+        last-updated: stacks-block-height,
+        endorsement-count: endorsement-count,
+        skill-count: (count-profile-skills profile-id)
+      }
+    )
+    (ok calculated-score)
+  )
+)
+
+(define-read-only (get-reputation-score (profile-id uint))
+  (let
+    (
+      (score-data (map-get? reputation-scores { profile-id: profile-id }))
+      (profile-data (map-get? profiles { profile-id: profile-id }))
+    )
+    (match score-data
+      reputation (some reputation)
+      (match profile-data
+        profile (some {
+          score: BASE_SCORE,
+          last-updated: u0,
+          endorsement-count: u0,
+          skill-count: u0
+        })
+        none
+      )
+    )
+  )
+)
+
+(define-read-only (get-profile-rank (target-score uint))
+  (ok u1)
+)
+
+(define-public (refresh-reputation (profile-id uint))
+  (update-reputation-score profile-id)
 )
