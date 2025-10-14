@@ -9,6 +9,7 @@
 (define-constant ERR_SELF_ENDORSEMENT (err u105))
 (define-constant ERR_NOT_VERIFIER (err u106))
 (define-constant ERR_BADGE_EXISTS (err u107))
+(define-constant ERR_ENDORSEMENT_NOT_OWNED (err u108))
 
 (define-constant BASE_SCORE u100)
 (define-constant ENDORSEMENT_POINTS u10)
@@ -59,7 +60,7 @@
 
 (define-map endorsement-exists
   { profile-id: uint, skill: (string-ascii 30), endorser: principal }
-  { endorsement-id: uint }
+  { endorsement-id: uint, active: bool }
 )
 
 (define-map user-endorsements
@@ -219,7 +220,7 @@
       }
     )
     
-    (map-set endorsement-exists endorsement-key { endorsement-id: endorsement-id })
+    (map-set endorsement-exists endorsement-key { endorsement-id: endorsement-id, active: true })
     
     (map-set skills skill-key
       (merge skill-data { endorsement-count: (+ (get endorsement-count skill-data) u1) })
@@ -469,4 +470,49 @@
 
 (define-public (refresh-reputation (profile-id uint))
   (update-reputation-score profile-id)
+)
+
+(define-public (withdraw-endorsement (endorsement-id uint))
+  (let
+    (
+      (endorsement-data (unwrap! (map-get? endorsements { endorsement-id: endorsement-id }) ERR_NOT_FOUND))
+      (profile-id (get profile-id endorsement-data))
+      (skill (get skill endorsement-data))
+      (endorser (get endorser endorsement-data))
+      (skill-key { profile-id: profile-id, skill: skill })
+      (skill-data (unwrap! (map-get? skills skill-key) ERR_NOT_FOUND))
+      (endorsement-key { profile-id: profile-id, skill: skill, endorser: endorser })
+      (endorsement-status (unwrap! (map-get? endorsement-exists endorsement-key) ERR_NOT_FOUND))
+    )
+    (asserts! (is-eq tx-sender endorser) ERR_ENDORSEMENT_NOT_OWNED)
+    (asserts! (get active endorsement-status) ERR_NOT_FOUND)
+    
+    (map-set endorsement-exists endorsement-key 
+      { endorsement-id: (get endorsement-id endorsement-status), active: false })
+    
+    (map-set skills skill-key
+      (merge skill-data { 
+        endorsement-count: (if (> (get endorsement-count skill-data) u0) 
+                             (- (get endorsement-count skill-data) u1) 
+                             u0) 
+      })
+    )
+    
+    (try! (update-reputation-score profile-id))
+    (ok true)
+  )
+)
+
+(define-read-only (is-endorsement-active (profile-id uint) (skill (string-ascii 30)) (endorser principal))
+  (match (map-get? endorsement-exists { profile-id: profile-id, skill: skill, endorser: endorser })
+    status (get active status)
+    false
+  )
+)
+
+(define-read-only (get-active-endorsement-count (profile-id uint) (skill (string-ascii 30)))
+  (match (map-get? skills { profile-id: profile-id, skill: skill })
+    skill-data (get endorsement-count skill-data)
+    u0
+  )
 )
