@@ -93,6 +93,11 @@
   }
 )
 
+(define-map token-uris
+  { token-id: uint }
+  { uri: (string-ascii 200) }
+)
+
 (define-map profile-badges
   { profile-id: uint }
   { badge-ids: (list 50 uint) }
@@ -118,7 +123,10 @@
 )
 
 (define-read-only (get-token-uri (token-id uint))
-  (ok none)
+  (match (map-get? token-uris { token-id: token-id })
+    data (ok (some (get uri data)))
+    (ok none)
+  )
 )
 
 (define-read-only (get-owner (token-id uint))
@@ -129,6 +137,17 @@
   (begin
     (asserts! (is-eq tx-sender sender) ERR_UNAUTHORIZED)
     (nft-transfer? endorsement-nft token-id sender recipient)
+  )
+)
+
+(define-public (set-token-uri (token-id uint) (uri (string-ascii 200)))
+  (let
+    (
+      (owner (unwrap! (nft-get-owner? endorsement-nft token-id) ERR_NOT_FOUND))
+    )
+    (asserts! (is-eq tx-sender owner) ERR_UNAUTHORIZED)
+    (map-set token-uris { token-id: token-id } { uri: uri })
+    (ok true)
   )
 )
 
