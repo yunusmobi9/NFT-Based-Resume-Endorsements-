@@ -118,6 +118,16 @@
   }
 )
 
+(define-map profile-handles
+  { handle: (string-ascii 40) }
+  { profile-id: uint }
+)
+
+(define-map handle-by-profile
+  { profile-id: uint }
+  { handle: (string-ascii 40) }
+)
+
 (define-read-only (get-last-token-id)
   (ok (- (var-get endorsement-id-nonce) u1))
 )
@@ -534,4 +544,31 @@
     skill-data (get endorsement-count skill-data)
     u0
   )
+)
+
+(define-public (set-profile-handle (handle (string-ascii 40)))
+  (let
+    (
+      (profile-lookup (map-get? profile-by-owner { owner: tx-sender }))
+      (profile-id (get profile-id (unwrap! profile-lookup ERR_NOT_FOUND)))
+      (existing-handle (map-get? handle-by-profile { profile-id: profile-id }))
+      (handle-lookup (map-get? profile-handles { handle: handle }))
+    )
+    (asserts! (is-none existing-handle) ERR_ALREADY_EXISTS)
+    (asserts! (is-none handle-lookup) ERR_ALREADY_EXISTS)
+    (map-set handle-by-profile { profile-id: profile-id } { handle: handle })
+    (map-set profile-handles { handle: handle } { profile-id: profile-id })
+    (ok true)
+  )
+)
+
+(define-read-only (get-profile-by-handle (handle (string-ascii 40)))
+  (match (map-get? profile-handles { handle: handle })
+    data (map-get? profiles { profile-id: (get profile-id data) })
+    none
+  )
+)
+
+(define-read-only (get-handle-by-profile (profile-id uint))
+  (map-get? handle-by-profile { profile-id: profile-id })
 )
